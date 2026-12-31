@@ -1,0 +1,525 @@
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>ADAS PWA - Faixas, Velocímetro e Obstáculos</title>
+
+  <!-- TensorFlow.js + COCO-SSD para detecção de obstáculos -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #000;
+      color: #fff;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      overflow: hidden;
+      user-select: none;
+    }
+    #container {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      background: #000;
+    }
+    video, canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    #procCanvas { display: none; }
+
+    /* Velocímetro digital */
+    #hud-speed {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      background: rgba(15, 23, 42, 0.82);
+      border: 2px solid #22d3ee;
+      border-radius: 14px;
+      padding: 10px 14px;
+      min-width: 132px;
+      text-align: center;
+      z-index: 10;
+      backdrop-filter: blur(6px);
+    }
+    #speed-val {
+      font-size: 2.3rem;
+      font-weight: 800;
+      color: #22d3ee;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
+    }
+    #speed-unit {
+      font-size: 0.72rem;
+      color: #cbd5e1;
+      letter-spacing: 0.5px;
+      margin-top: 2px;
+    }
+
+    /* Status */
+    #hud-status {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      background: rgba(15, 23, 42, 0.82);
+      border: 1px solid #334155;
+      border-radius: 12px;
+      padding: 8px 12px;
+      font-size: 0.75rem;
+      color: #e2e8f0;
+      z-index: 10;
+      max-width: 48vw;
+      text-align: right;
+    }
+
+    /* Banner de alerta de faixa */
+    #alert-banner {
+      position: absolute;
+      top: 112px;
+      left: 50%;
+      transform: translateX(-50%);
+      background: rgba(220, 38, 38, 0.92);
+      color: #fff;
+      font-weight: 800;
+      font-size: 0.95rem;
+      padding: 10px 18px;
+      border-radius: 999px;
+      z-index: 15;
+      display: none;
+      box-shadow: 0 0 24px rgba(220, 38, 38, 0.8);
+      white-space: nowrap;
+    }
+
+    /* Controles inferiores */
+    #controls {
+      position: absolute;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 10px;
+      z-index: 20;
+      flex-wrap: wrap;
+      justify-content: center;
+      width: 94%;
+    }
+    button {
+      border: none;
+      border-radius: 999px;
+      padding: 12px 18px;
+      font-size: 0.9rem;
+      font-weight: 700;
+      cursor: pointer;
+      color: #fff;
+      background: #0ea5e9;
+      box-shadow: 0 4px 16px rgba(0,0,0,0.45);
+    }
+    button.secondary { background: #334155; }
+    button.active { background: #16a34a; }
+    button.danger { background: #dc2626; }
+  </style>
+</head>
+<body>
+  <div id="container">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+    <canvas id="procCanvas"></canvas>
+
+    <div id="hud-speed">
+      <div id="speed-val">000</div>
+      <div id="speed-unit">km/h · GPS</div>
+    </div>
+
+    <div id="hud-status">Pronto para iniciar</div>
+    <div id="alert-banner">ALERTA: ULTRAPASSANDO FAIXA!</div>
+
+    <div id="controls">
+      <button id="btnStart">Iniciar Sistema</button>
+      <button id="btnVoice" class="active">Voz: ON</button>
+      <button id="btnBeep" class="active">Bip: ON</button>
+      <button id="btnInstall" class="secondary" style="display:none;">Instalar PWA</button>
+    </div>
+  </div>
+
+  <script>
+    // ================= MANIFEST PWA EMBUTIDO =================
+    const manifestObj = {
+      name: "ADAS PWA - Assistente de Direção",
+      short_name: "ADAS PWA",
+      start_url: ".",
+      display: "standalone",
+      background_color: "#000000",
+      theme_color: "#0f172a",
+      icons: [
+        {
+          src: "data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'><rect width='192' height='192' rx='36' fill='%230f172a'/><path d='M56 150 L84 42 M136 150 L108 42' stroke='%2322d3ee' stroke-width='14' stroke-linecap='round'/><circle cx='96' cy='115' r='14' fill='%23ef4444'/></svg>",
+          sizes: "192x192",
+          type: "image/svg+xml"
+        }
+      ]
+    };
+    const manifestBlob = new Blob([JSON.stringify(manifestObj)], { type: "application/manifest+json" });
+    const manifestLink = document.createElement("link");
+    manifestLink.rel = "manifest";
+    manifestLink.href = URL.createObjectURL(manifestBlob);
+    document.head.appendChild(manifestLink);
+
+    // Service Worker simples embutido via Blob (quando suportado)
+    if ("serviceWorker" in navigator) {
+      const swCode = `
+        self.addEventListener('install', e => self.skipWaiting());
+        self.addEventListener('activate', e => e.waitUntil(clients.claim()));
+        self.addEventListener('fetch', e => {});
+      `;
+      const swBlob = new Blob([swCode], { type: "application/javascript" });
+      navigator.serviceWorker.register(URL.createObjectURL(swBlob)).catch(() => {});
+    }
+
+    let deferredPrompt = null;
+    const btnInstall = document.getElementById("btnInstall");
+    window.addEventListener("beforeinstallprompt", (e) => {
+      e.preventDefault();
+      deferredPrompt = e;
+      btnInstall.style.display = "inline-block";
+    });
+    btnInstall.addEventListener("click", async () => {
+      if (!deferredPrompt) return;
+      deferredPrompt.prompt();
+      await deferredPrompt.userChoice;
+      deferredPrompt = null;
+      btnInstall.style.display = "none";
+    });
+
+    // ================= REFERÊNCIAS E ESTADO =================
+    const video = document.getElementById("video");
+    const overlay = document.getElementById("overlay");
+    const ctx = overlay.getContext("2d");
+    const procCanvas = document.getElementById("procCanvas");
+    const pCtx = procCanvas.getContext("2d", { willReadFrequently: true });
+
+    const speedValEl = document.getElementById("speed-val");
+    const speedUnitEl = document.getElementById("speed-unit");
+    const statusEl = document.getElementById("hud-status");
+    const alertBanner = document.getElementById("alert-banner");
+    const btnStart = document.getElementById("btnStart");
+    const btnVoice = document.getElementById("btnVoice");
+    const btnBeep = document.getElementById("btnBeep");
+
+    let running = false;
+    let voiceEnabled = true;
+    let beepEnabled = true;
+    let model = null;
+    let audioCtx = null;
+    let lastBeep = 0;
+    const lastSpoken = {};
+    let lastObjects = [];
+    let detectingObjects = false;
+    let lastObjTime = 0;
+
+    // Suavização das faixas
+    let smoothLeftX = null;
+    let smoothRightX = null;
+
+    const nomesPT = {
+      person: "pedestre",
+      bicycle: "bicicleta",
+      car: "carro",
+      motorcycle: "moto",
+      bus: "ônibus",
+      truck: "caminhão",
+      stop sign: "placa de pare"
+    };
+
+    // ================= ÁUDIO: BIP E VOZ =================
+    function ensureAudio() {
+      if (!audioCtx) {
+        const AudioContext = window.AudioContext || window.webkitAudioContext;
+        if (AudioContext) audioCtx = new AudioContext();
+      }
+      if (audioCtx && audioCtx.state === "suspended") {
+        audioCtx.resume().catch(() => {});
+      }
+    }
+
+    function playBeep(freq = 1150, duration = 0.18) {
+      if (!beepEnabled || !audioCtx) return;
+      const now = Date.now();
+      if (now - lastBeep < 900) return;
+      lastBeep = now;
+
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = "square";
+      osc.frequency.value = freq;
+      gain.gain.value = 0.12;
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      osc.start();
+      osc.stop(audioCtx.currentTime + duration);
+    }
+
+    function speak(text, key = text, cooldownMs = 4000) {
+      if (!voiceEnabled || !("speechSynthesis" in window)) return;
+      const now = Date.now();
+      if (now - (lastSpoken[key] || 0) < cooldownMs) return;
+      lastSpoken[key] = now;
+
+      const utter = new SpeechSynthesisUtterance(text);
+      utter.lang = "pt-BR";
+      utter.rate = 1.08;
+      window.speechSynthesis.cancel();
+      window.speechSynthesis.speak(utter);
+    }
+
+    // ================= VELOCÍMETRO GPS =================
+    function startGPS() {
+      if (!("geolocation" in navigator)) {
+        speedUnitEl.textContent = "km/h · SEM GPS";
+        return;
+      }
+      navigator.geolocation.watchPosition(
+        (pos) => {
+          const speedMs = pos.coords.speed; // m/s
+          if (speedMs !== null && !isNaN(speedMs)) {
+            const kmh = Math.max(0, Math.round(speedMs * 3.6));
+            speedValEl.textContent = String(kmh).padStart(3, "0");
+            speedUnitEl.textContent = "km/h · GPS";
+          } else {
+            speedUnitEl.textContent = "km/h · AGUARD.";
+          }
+        },
+        () => {
+          speedUnitEl.textContent = "km/h · ERRO GPS";
+        },
+        { enableHighAccuracy: true, maximumAge: 500, timeout: 5000 }
+      );
+    }
+
+    // ================= DETECÇÃO DE FAIXAS (ROI + BRILHO/BORDA) =================
+    function detectLanes() {
+      const pw = 160;
+      const ph = 90;
+      procCanvas.width = pw;
+      procCanvas.height = ph;
+      pCtx.drawImage(video, 0, 0, pw, ph);
+
+      const yStart = Math.floor(ph * 0.58);
+      const yEnd = ph - 2;
+      const imgData = pCtx.getImageData(0, yStart, pw, yEnd - yStart).data;
+      const roiH = yEnd - yStart;
+
+      // Acumula pixels claros/faixas brancas e amarelas na metade esquerda e direita
+      let leftSumX = 0, leftCount = 0;
+      let rightSumX = 0, rightCount = 0;
+      const midX = pw / 2;
+
+      for (let y = 0; y < roiH; y++) {
+        for (let x = 8; x < pw - 8; x++) {
+          const i = (y * pw + x) * 4;
+          const r = imgData[i];
+          const g = imgData[i + 1];
+          const b = imgData[i + 2];
+
+          const isWhite = r > 195 && g > 195 && b > 195;
+          const isYellow = r > 180 && g > 150 && b < 130;
+
+          if (isWhite || isYellow) {
+            if (x < midX - 6) {
+              leftSumX += x;
+              leftCount++;
+            } else if (x > midX + 6) {
+              rightSumX += x;
+              rightCount++;
+            }
+          }
+        }
+      }
+
+      const rawLeftX = leftCount > 25 ? (leftSumX / leftCount) / pw : null;
+      const rawRightX = rightCount > 25 ? (rightSumX / rightCount) / pw : null;
+
+      if (rawLeftX !== null) {
+        smoothLeftX = smoothLeftX === null ? rawLeftX : smoothLeftX * 0.7 + rawLeftX * 0.3;
+      }
+      if (rawRightX !== null) {
+        smoothRightX = smoothRightX === null ? rawRightX : smoothRightX * 0.7 + rawRightX * 0.3;
+      }
+
+      return { leftX: smoothLeftX, rightX: smoothRightX };
+    }
+
+    // ================= LOOP PRINCIPAL =================
+    async function renderLoop(ts) {
+      if (!running) return;
+
+      const w = overlay.width = overlay.clientWidth;
+      const h = overlay.height = overlay.clientHeight;
+      ctx.clearRect(0, 0, w, h);
+
+      // 1. Detecta faixas
+      const { leftX, rightX } = detectLanes();
+      const yTop = h * 0.60;
+      const yBot = h;
+
+      let alertSide = null;
+      if (leftX !== null && leftX > 0.36) alertSide = "esquerda";
+      if (rightX !== null && rightX < 0.64) alertSide = "direita";
+
+      // Desenha área entre faixas
+      if (leftX !== null && rightX !== null) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.moveTo(w * 0.44, yTop);
+        ctx.lineTo(w * 0.56, yTop);
+        ctx.lineTo(rightX * w, yBot);
+        ctx.lineTo(leftX * w, yBot);
+        ctx.closePath();
+        ctx.fillStyle = alertSide ? "rgba(220, 38, 38, 0.30)" : "rgba(34, 197, 94, 0.22)";
+        ctx.fill();
+        ctx.restore();
+      }
+
+      // Desenha faixa esquerda
+      if (leftX !== null) {
+        const isAlert = alertSide === "esquerda";
+        ctx.beginPath();
+        ctx.moveTo(w * 0.44, yTop);
+        ctx.lineTo(leftX * w, yBot);
+        ctx.strokeStyle = isAlert ? "#ef4444" : "#22c55e";
+        ctx.lineWidth = isAlert ? 12 : 6;
+        ctx.stroke();
+      }
+
+      // Desenha faixa direita
+      if (rightX !== null) {
+        const isAlert = alertSide === "direita";
+        ctx.beginPath();
+        ctx.moveTo(w * 0.56, yTop);
+        ctx.lineTo(rightX * w, yBot);
+        ctx.strokeStyle = isAlert ? "#ef4444" : "#22c55e";
+        ctx.lineWidth = isAlert ? 12 : 6;
+        ctx.stroke();
+      }
+
+      if (alertSide) {
+        alertBanner.style.display = "block";
+        alertBanner.textContent = `ALERTA: ULTRAPASSANDO FAIXA ${alertSide.toUpperCase()}!`;
+        playBeep();
+        speak(`Atenção, faixa da ${alertSide}`, `faixa_${alertSide}`, 3200);
+      } else {
+        alertBanner.style.display = "none";
+      }
+
+      // 2. Detecta obstáculos (a cada ~350ms para manter FPS fluido)
+      if (model && !detectingObjects && ts - lastObjTime > 350) {
+        detectingObjects = true;
+        lastObjTime = ts;
+        model.detect(video).then((preds) => {
+          lastObjects = preds.filter(p => p.score >= 0.45 && nomesPT[p.class]);
+          for (const p of lastObjects) {
+            const [bx, by, bw, bh] = p.bbox;
+            const bottomRatio = (by + bh) / video.videoHeight;
+            const areaRatio = (bw * bh) / (video.videoWidth * video.videoHeight);
+            if (bottomRatio > 0.62 || areaRatio > 0.06) {
+              const cx = (bx + bw / 2) / video.videoWidth;
+              const pos = cx < 0.36 ? "à esquerda" : (cx > 0.64 ? "à direita" : "à frente");
+              const nome = nomesPT[p.class];
+              speak(`${nome} ${pos}`, `obs_${nome}_${pos}`, 4000);
+            }
+          }
+        }).catch(() => {}).finally(() => {
+          detectingObjects = false;
+        });
+      }
+
+      // Desenha caixas de obstáculos escaladas para a tela
+      if (video.videoWidth > 0 && video.videoHeight > 0) {
+        const sx = w / video.videoWidth;
+        const sy = h / video.videoHeight;
+        for (const p of lastObjects) {
+          const [bx, by, bw, bh] = p.bbox;
+          const x = bx * sx, y = by * sy, rw = bw * sx, rh = bh * sy;
+          ctx.strokeStyle = "#f97316";
+          ctx.lineWidth = 3;
+          ctx.strokeRect(x, y, rw, rh);
+          ctx.fillStyle = "rgba(249, 115, 22, 0.88)";
+          ctx.font = "bold 14px system-ui, sans-serif";
+          const label = `${nomesPT[p.class]} ${Math.round(p.score * 100)}%`;
+          ctx.fillRect(x, Math.max(0, y - 22), ctx.measureText(label).width + 12, 22);
+          ctx.fillStyle = "#fff";
+          ctx.fillText(label, x + 6, Math.max(15, y - 6));
+        }
+      }
+
+      requestAnimationFrame(renderLoop);
+    }
+
+    // ================= INICIALIZAÇÃO =================
+    btnStart.addEventListener("click", async () => {
+      if (running) {
+        running = false;
+        if (video.srcObject) {
+          video.srcObject.getTracks().forEach(t => t.stop());
+        }
+        btnStart.textContent = "Iniciar Sistema";
+        btnStart.classList.remove("danger");
+        statusEl.textContent = "Pausado";
+        alertBanner.style.display = "none";
+        return;
+      }
+
+      try {
+        ensureAudio();
+        statusEl.textContent = "Abrindo câmera...";
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } },
+          audio: false
+        });
+        video.srcObject = stream;
+        await video.play();
+
+        startGPS();
+        running = true;
+        btnStart.textContent = "Parar";
+        btnStart.classList.add("danger");
+        statusEl.textContent = "Câmera ativa · Carregando IA...";
+        requestAnimationFrame(renderLoop);
+
+        if (window.cocoSsd && !model) {
+          model = await cocoSsd.load();
+          statusEl.textContent = "Sistema completo ativo";
+        } else {
+          statusEl.textContent = model ? "Sistema completo ativo" : "Faixas + GPS ativos";
+        }
+      } catch (err) {
+        statusEl.textContent = "Erro: permita câmera/HTTPS";
+        alert("Não foi possível acessar a câmera. Abra este arquivo em HTTPS ou localhost e conceda permissão.");
+      }
+    });
+
+    btnVoice.addEventListener("click", () => {
+      voiceEnabled = !voiceEnabled;
+      btnVoice.textContent = `Voz: ${voiceEnabled ? "ON" : "OFF"}`;
+      btnVoice.className = voiceEnabled ? "active" : "secondary";
+    });
+
+    btnBeep.addEventListener("click", () => {
+      beepEnabled = !beepEnabled;
+      btnBeep.textContent = `Bip: ${beepEnabled ? "ON" : "OFF"}`;
+      btnBeep.className = beepEnabled ? "active" : "secondary";
+    });
+  </script>
+</body>
+</html>
+ 
